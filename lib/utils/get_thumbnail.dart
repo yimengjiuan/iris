@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:iris/models/file.dart';
 import 'package:iris/utils/logger.dart';
 import 'package:media_kit/media_kit.dart';
@@ -9,12 +11,26 @@ import 'package:path_provider/path_provider.dart';
 const Duration _waitMetadataTimeout = Duration(seconds: 30);
 const Duration _waitFrameTimeout = Duration(seconds: 10);
 
-// Serialize thumbnail generation to keep only one player decoding at a time.
-Future<void> _queue = Future.value();
+// Pending thumbnail generation tasks, served in LIFO order so the most
+// recently requested (usually the most visible) items are generated first.
+class _PendingTask {
+  _PendingTask(this.file, this.completer);
+
+  final FileItem file;
+  final Completer<String?> completer;
+}
+
+final List<_PendingTask> _pending = <_PendingTask>[];
+final Set<String> _pendingIds = <String>{};
+bool _draining = false;
 
 // Shared hidden player with an offscreen video output, kept alive to avoid
 // recreating a mpv instance (and its render context) for every thumbnail.
 Player? _player;
+
+// Test-only override to bypass the player and the disk cache.
+@visibleForTesting
+Future<String?> Function(FileItem file)? debugThumbnailGenerator;
 
 String _hash(String value) {
   int hash = 0x811c9dc5;
@@ -46,15 +62,47 @@ Future<File?> _thumbnailCacheFile(FileItem file) async {
 }
 
 Future<String?> getThumbnail(FileItem file) async {
+  final override = debugThumbnailGenerator;
+  if (override != null) return override(file);
   if (file.type != ContentType.video || file.uri.contains('://')) {
     return null;
   }
   // Serve cached thumbnails immediately without waiting for the queue.
-  final cacheFile = await _thumbnailCacheFile(file);
-  if (cacheFile != null && await cacheFile.exists()) return cacheFile.path;
-  final result = _queue.then((_) => _generateFor(file));
-  _queue = result.then<void>((_) {}, onError: (_) {});
-  return result;
+  try {
+    final cacheFile = await _thumbnailCacheFile(file);
+    if (cacheFile != null && await cacheFile.exists()) return cacheFile.path;
+  } catch (e) {
+    logger('Error reading thumbnail cache: $e');
+  }
+  // Deduplicate and enqueue with LIFO priority, so the most recently
+  // requested (usually the most visible) items are generated first.
+  final id = file.getID();
+  if (_pendingIds.contains(id)) return null;
+  _pendingIds.add(id);
+  final task = _PendingTask(file, Completer<String?>());
+  _pending.add(task);
+  _drain();
+  return task.completer.future;
+}
+
+Future<void> _drain() async {
+  if (_draining) return;
+  _draining = true;
+  try {
+    while (_pending.isNotEmpty) {
+      final task = _pending.removeLast();
+      _pendingIds.remove(task.file.getID());
+      String? result;
+      try {
+        result = await _generateFor(task.file);
+      } catch (e) {
+        logger('Error generating thumbnail: ${task.file.uri}: $e');
+      }
+      task.completer.complete(result);
+    }
+  } finally {
+    _draining = false;
+  }
 }
 
 Future<String?> _generateFor(FileItem file) async {

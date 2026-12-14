@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:iris/models/file.dart';
 import 'package:iris/utils/get_thumbnail.dart';
+import 'package:iris/utils/get_localizations.dart';
 
 class VideoThumbnail extends HookWidget {
   const VideoThumbnail({
@@ -16,31 +17,75 @@ class VideoThumbnail extends HookWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = getLocalizations(context);
     final path = useState<String?>(null);
+    final failed = useState(false);
+    final attempt = useState(0);
 
     useEffect(() {
       bool disposed = false;
-      getThumbnail(file).then((value) {
-        if (!disposed && value != null) path.value = value;
-      });
+      bool retried = false;
+      failed.value = false;
+
+      void request() {
+        getThumbnail(file).then((value) {
+          if (disposed) return;
+          if (value != null) {
+            path.value = value;
+            return;
+          }
+          failed.value = true;
+          // Retry automatically once in case of a transient failure,
+          // further retries are available by tapping.
+          if (retried) return;
+          retried = true;
+          Future.delayed(const Duration(seconds: 5), () {
+            if (!disposed) request();
+          });
+        });
+      }
+
+      request();
       return () => disposed = true;
-    }, [file.getID()]);
+    }, [file.getID(), attempt.value]);
+
+    Widget child;
+    if (path.value != null) {
+      child = Image.file(
+        File(path.value!),
+        fit: BoxFit.cover,
+        cacheWidth: (size * 2).round(),
+        gaplessPlayback: true,
+        errorBuilder: (context, error, stackTrace) =>
+            const Icon(Icons.movie_rounded),
+      );
+    } else if (failed.value) {
+      child = Tooltip(
+        message: t.retry,
+        child: Icon(
+          Icons.error_outline_rounded,
+          size: size / 2,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      );
+    } else {
+      // Loading hint while the thumbnail is being generated.
+      child = SizedBox(
+        width: size / 3,
+        height: size / 3,
+        child: const CircularProgressIndicator(strokeWidth: 2),
+      );
+    }
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(4),
-      child: SizedBox(
-        width: size,
-        height: size,
-        child: path.value != null
-            ? Image.file(
-                File(path.value!),
-                fit: BoxFit.cover,
-                cacheWidth: (size * 2).round(),
-                gaplessPlayback: true,
-                errorBuilder: (context, error, stackTrace) =>
-                    const Icon(Icons.movie_rounded),
-              )
-            : const Icon(Icons.movie_rounded),
+      child: GestureDetector(
+        onTap: failed.value ? () => attempt.value++ : null,
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: child,
+        ),
       ),
     );
   }
