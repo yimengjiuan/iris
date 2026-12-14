@@ -37,7 +37,10 @@ void main() {
     testWidgets('lazy loads only visible items in a $count-item list',
         (WidgetTester tester) async {
       int calls = 0;
-      debugThumbnailGenerator = (file) async => 'thumbnail-${file.getID()}.jpg';
+      debugThumbnailGenerator = (file) async {
+        calls++;
+        return 'thumbnail-${file.getID()}.jpg';
+      };
 
       await tester.pumpWidget(_list(count));
       await tester.pumpAndSettle();
