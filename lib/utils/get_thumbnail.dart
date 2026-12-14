@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:iris/models/file.dart';
 import 'package:iris/utils/logger.dart';
 import 'package:media_kit/media_kit.dart';
@@ -10,8 +9,12 @@ import 'package:path_provider/path_provider.dart';
 const Duration _waitMetadataTimeout = Duration(seconds: 30);
 const Duration _waitFrameTimeout = Duration(seconds: 10);
 
-// Serialize thumbnail generation to keep only one temporary player running.
+// Serialize thumbnail generation to keep only one player decoding at a time.
 Future<void> _queue = Future.value();
+
+// Shared hidden player with an offscreen video output, kept alive to avoid
+// recreating a mpv instance (and its render context) for every thumbnail.
+Player? _player;
 
 String _hash(String value) {
   int hash = 0x811c9dc5;
@@ -31,25 +34,33 @@ Future<Directory> _thumbnailDir() async {
   return cacheDir;
 }
 
-Future<String?> getThumbnail(FileItem file) {
+Future<File?> _thumbnailCacheFile(FileItem file) async {
+  final video = File(file.uri);
+  if (!await video.exists()) return null;
+  final stat = await video.stat();
+  return File(p.join(
+    (await _thumbnailDir()).path,
+    '${_hash(file.uri)}-${p.basenameWithoutExtension(file.uri)}'
+    '-${stat.size}-${stat.modified.millisecondsSinceEpoch}.jpg',
+  ));
+}
+
+Future<String?> getThumbnail(FileItem file) async {
   if (file.type != ContentType.video || file.uri.contains('://')) {
-    return Future.value(null);
+    return null;
   }
-  final result = _queue.then((_) => _getThumbnail(file));
+  // Serve cached thumbnails immediately without waiting for the queue.
+  final cacheFile = await _thumbnailCacheFile(file);
+  if (cacheFile != null && await cacheFile.exists()) return cacheFile.path;
+  final result = _queue.then((_) => _generateFor(file));
   _queue = result.then<void>((_) {}, onError: (_) {});
   return result;
 }
 
-Future<String?> _getThumbnail(FileItem file) async {
+Future<String?> _generateFor(FileItem file) async {
   try {
-    final video = File(file.uri);
-    if (!await video.exists()) return null;
-    final stat = await video.stat();
-    final cacheFile = File(p.join(
-      (await _thumbnailDir()).path,
-      '${_hash(file.uri)}-${p.basenameWithoutExtension(file.uri)}'
-      '-${stat.size}-${stat.modified.millisecondsSinceEpoch}.jpg',
-    ));
+    final cacheFile = await _thumbnailCacheFile(file);
+    if (cacheFile == null) return null;
     if (await cacheFile.exists()) return cacheFile.path;
     if (!await _generate(file.uri, cacheFile.path)) return null;
     return cacheFile.path;
@@ -73,15 +84,27 @@ Future<void> deleteThumbnail(String uri) async {
   }
 }
 
+Future<Player> _sharedPlayer() async {
+  if (_player != null) return _player!;
+  final player = Player();
+  // Attach a [VideoController] so mpv renders frames to an offscreen texture
+  // and keeps the current frame available for screenshots. Without it, mpv
+  // uses `vo=null` which discards frames and screenshots always fail.
+  VideoController(player);
+  _player = player;
+  return player;
+}
+
+Future<void> _resetPlayer() async {
+  final player = _player;
+  _player = null;
+  await player?.dispose();
+}
+
 Future<bool> _generate(String path, String cachePath) async {
   Player? player;
   try {
-    player = Player();
-    // Attach a [VideoController] so mpv renders frames to an offscreen
-    // texture and keeps the current frame available for screenshots.
-    // Without it, mpv uses `vo=null` which discards frames and screenshots
-    // always fail.
-    VideoController(player);
+    player = await _sharedPlayer();
     final platform = player.platform;
     await player.open(Media(path), play: false);
     // Wait for the media metadata to be loaded.
@@ -107,7 +130,7 @@ Future<bool> _generate(String path, String cachePath) async {
     // ready right after the seek. Fall back to the mpv `screenshot-to-file`
     // command when the in-memory screenshot fails.
     for (int i = 0; i < 3; i++) {
-      await Future.delayed(const Duration(milliseconds: 500));
+      await Future.delayed(const Duration(milliseconds: 300));
       final bytes = await player.screenshot(format: 'image/jpeg');
       if (bytes != null && bytes.isNotEmpty) {
         await File(cachePath).writeAsBytes(bytes, flush: true);
@@ -128,8 +151,14 @@ Future<bool> _generate(String path, String cachePath) async {
     return false;
   } catch (e) {
     logger('Error generating thumbnail: $e');
+    // The shared player may be in a broken state, recreate it for the next
+    // thumbnail.
+    await _resetPlayer();
     return false;
   } finally {
-    await player?.dispose();
+    // Unload the media to release the decoder and cache resources.
+    try {
+      await player?.stop();
+    } catch (_) {}
   }
 }
