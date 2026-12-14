@@ -9,9 +9,11 @@ import 'package:iris/models/storages/storage.dart';
 import 'package:iris/store/use_app_store.dart';
 import 'package:iris/store/use_history_store.dart';
 import 'package:iris/store/use_play_queue_store.dart';
+import 'package:iris/utils/delete_local_file.dart';
 import 'package:iris/utils/file_size_convert.dart';
 import 'package:iris/utils/get_localizations.dart';
 import 'package:iris/widgets/chip.dart';
+import 'package:iris/widgets/dialogs/show_delete_file_dialog.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 class History extends HookWidget {
@@ -134,6 +136,12 @@ class History extends HookWidget {
                         await openInFolder(
                             context, historyList[index].value.file);
                         break;
+                      case FileOptions.deleteLocalFile:
+                        if (await showDeleteFileDialog(context)) {
+                          await deleteLocalFile(historyList[index].value.file);
+                          useHistoryStore().remove(historyList[index].value);
+                        }
+                        break;
                     }
                   },
                   itemBuilder: (context) => [
@@ -149,6 +157,11 @@ class History extends HookWidget {
                       PopupMenuItem(
                         value: FileOptions.openInFolder,
                         child: Text(t.open_in_folder),
+                      ),
+                    if (!historyList[index].value.file.uri.contains('://'))
+                      PopupMenuItem(
+                        value: FileOptions.deleteLocalFile,
+                        child: Text(t.delete_local_file),
                       ),
                   ],
                 ),
