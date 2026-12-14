@@ -14,6 +14,8 @@ on:
       - README.md
       - README_CN.md
       - LICENSE
+permissions:
+  contents: write
 
 jobs:
   build-windows:
