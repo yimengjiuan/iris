@@ -20,12 +20,14 @@ class VideoThumbnail extends HookWidget {
     final t = getLocalizations(context);
     final path = useState<String?>(null);
     final failed = useState(false);
+    final imageFailed = useState(false);
     final attempt = useState(0);
 
     useEffect(() {
       bool disposed = false;
       bool retried = false;
       failed.value = false;
+      imageFailed.value = false;
 
       void request() {
         getThumbnail(file).then((value) {
@@ -49,6 +51,16 @@ class VideoThumbnail extends HookWidget {
       return () => disposed = true;
     }, [file.getID(), attempt.value]);
 
+    Future<void> retry() async {
+      // Clear the invalid cached thumbnail so it is generated again.
+      if (imageFailed.value) {
+        imageFailed.value = false;
+        path.value = null;
+        await deleteThumbnail(file.uri);
+      }
+      attempt.value++;
+    }
+
     Widget child;
     if (path.value != null) {
       child = Image.file(
@@ -56,8 +68,14 @@ class VideoThumbnail extends HookWidget {
         fit: BoxFit.cover,
         cacheWidth: (size * 2).round(),
         gaplessPlayback: true,
-        errorBuilder: (context, error, stackTrace) =>
-            const Icon(Icons.movie_rounded),
+        errorBuilder: (context, error, stackTrace) {
+          if (!imageFailed.value) imageFailed.value = true;
+          return Icon(
+            Icons.error_outline_rounded,
+            size: size / 2,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          );
+        },
       );
     } else if (failed.value) {
       child = Tooltip(
@@ -80,7 +98,7 @@ class VideoThumbnail extends HookWidget {
     return ClipRRect(
       borderRadius: BorderRadius.circular(4),
       child: GestureDetector(
-        onTap: failed.value ? () => attempt.value++ : null,
+        onTap: failed.value || imageFailed.value ? retry : null,
         child: SizedBox(
           width: size,
           height: size,
