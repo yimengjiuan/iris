@@ -12,6 +12,7 @@
 ### 修改 (Changed)
 
 * 版本号升级至 1.6.0
+* 合并上游 dev 分支的依赖更新与修复，适配最新 Flutter stable（更新 google_fonts、media_kit 等依赖，pure_ftp 使用上游修复分支）
 
 ### 优化 (Improved)
 
