@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:iris/models/file.dart';
 import 'package:iris/utils/logger.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -76,6 +77,11 @@ Future<bool> _generate(String path, String cachePath) async {
   Player? player;
   try {
     player = Player();
+    // Attach a [VideoController] so mpv renders frames to an offscreen
+    // texture and keeps the current frame available for screenshots.
+    // Without it, mpv uses `vo=null` which discards frames and screenshots
+    // always fail.
+    VideoController(player);
     final platform = player.platform;
     await player.open(Media(path), play: false);
     // Wait for the media metadata to be loaded.
