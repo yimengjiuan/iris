@@ -27,6 +27,8 @@
   "confirmUpdate": "Confirm update",
   "crop": "Crop",
   "dark": "Datk",
+  "delete_file_confirm": "Delete this file from local storage? This cannot be undone.",
+  "delete_local_file": "Delete local file",
   "dependencies": "Dependencies",
   "device": "Device",
   "download": "Download",

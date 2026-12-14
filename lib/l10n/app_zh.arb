@@ -27,6 +27,8 @@
   "confirmUpdate": "确认更新",
   "crop": "裁切",
   "dark": "暗色",
+  "delete_file_confirm": "确定删除该本地文件吗？此操作无法撤销。",
+  "delete_local_file": "删除本地文件",
   "dependencies": "开源库",
   "device": "设备",
   "download": "下载",

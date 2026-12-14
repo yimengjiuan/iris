@@ -16,6 +16,7 @@ enum FileOptions {
   addToPlayQueue,
   remove,
   openInFolder,
+  deleteLocalFile,
 }
 
 @freezed

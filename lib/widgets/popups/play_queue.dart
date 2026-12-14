@@ -7,9 +7,12 @@ import 'package:iris/models/storages/storage.dart';
 import 'package:iris/store/use_app_store.dart';
 import 'package:iris/store/use_history_store.dart';
 import 'package:iris/store/use_play_queue_store.dart';
+import 'package:iris/utils/delete_local_file.dart';
 import 'package:iris/utils/file_size_convert.dart';
 import 'package:iris/utils/get_localizations.dart';
 import 'package:iris/widgets/chip.dart';
+import 'package:iris/widgets/dialogs/show_delete_file_dialog.dart';
+import 'package:iris/widgets/video_thumbnail.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 class PlayQueue extends HookWidget {
@@ -72,16 +75,30 @@ class PlayQueue extends HookWidget {
                   textAlign: TextAlign.center,
                 ),
                 minLeadingWidth: 14,
-                title: Text(
-                  playQueue[index].file.name,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: currentPlayIndex == index
-                      ? TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: Theme.of(context).colorScheme.primary,
-                        )
-                      : null,
+                title: Row(
+                  children: [
+                    if (playQueue[index].file.type == ContentType.video &&
+                        !playQueue[index].file.uri.contains('://')) ...[
+                      VideoThumbnail(
+                        file: playQueue[index].file,
+                        size: 40,
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    Expanded(
+                      child: Text(
+                        playQueue[index].file.name,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: currentPlayIndex == index
+                            ? TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: Theme.of(context).colorScheme.primary,
+                              )
+                            : null,
+                      ),
+                    ),
+                  ],
                 ),
                 subtitle: Row(
                   children: [
@@ -145,6 +162,12 @@ class PlayQueue extends HookWidget {
                       case FileOptions.openInFolder:
                         await openInFolder(context, playQueue[index].file);
                         break;
+                      case FileOptions.deleteLocalFile:
+                        if (await showDeleteFileDialog(context)) {
+                          await deleteLocalFile(playQueue[index].file);
+                          usePlayQueueStore().remove(playQueue[index]);
+                        }
+                        break;
                       default:
                         break;
                     }
@@ -158,6 +181,11 @@ class PlayQueue extends HookWidget {
                       PopupMenuItem(
                         value: FileOptions.openInFolder,
                         child: Text(t.open_in_folder),
+                      ),
+                    if (!playQueue[index].file.uri.contains('://'))
+                      PopupMenuItem(
+                        value: FileOptions.deleteLocalFile,
+                        child: Text(t.delete_local_file),
                       ),
                   ],
                 ),

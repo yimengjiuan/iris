@@ -14,11 +14,14 @@ import 'package:iris/store/use_app_store.dart';
 import 'package:iris/store/use_history_store.dart';
 import 'package:iris/store/use_play_queue_store.dart';
 import 'package:iris/store/use_storage_store.dart';
+import 'package:iris/utils/delete_local_file.dart';
 import 'package:iris/utils/file_size_convert.dart';
 import 'package:iris/utils/files_sort.dart';
 import 'package:iris/utils/get_localizations.dart';
 import 'package:iris/utils/request_storage_permission.dart';
 import 'package:iris/widgets/chip.dart';
+import 'package:iris/widgets/dialogs/show_delete_file_dialog.dart';
+import 'package:iris/widgets/video_thumbnail.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -165,7 +168,8 @@ class Files extends HookWidget {
                                     }
                                     switch (files[index].type) {
                                       case ContentType.video:
-                                        return const Icon(Icons.movie_rounded);
+                                        return VideoThumbnail(
+                                            file: files[index]);
                                       case ContentType.audio:
                                         return const Icon(
                                             Icons.audiotrack_rounded);
@@ -276,6 +280,14 @@ class Files extends HookWidget {
                                                 usePlayQueueStore()
                                                     .add([files[index]]);
                                                 break;
+                                              case FileOptions.deleteLocalFile:
+                                                if (await showDeleteFileDialog(
+                                                    context)) {
+                                                  await deleteLocalFile(
+                                                      files[index]);
+                                                  refresh();
+                                                }
+                                                break;
                                               default:
                                                 break;
                                             }
@@ -285,6 +297,14 @@ class Files extends HookWidget {
                                               value: FileOptions.addToPlayQueue,
                                               child: Text(t.add_to_play_queue),
                                             ),
+                                            if (!files[index]
+                                                .uri
+                                                .contains('://'))
+                                              PopupMenuItem(
+                                                value: FileOptions
+                                                    .deleteLocalFile,
+                                                child: Text(t.delete_local_file),
+                                              ),
                                           ],
                                         )
                                       : null,
