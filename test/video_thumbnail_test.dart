@@ -1,5 +1,3 @@
-import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iris/l10n/app_localizations.dart';
@@ -38,17 +36,8 @@ void main() {
   for (final count in [100, 500, 1000]) {
     testWidgets('lazy loads only visible items in a $count-item list',
         (WidgetTester tester) async {
-      final jpeg = base64Decode(
-          '/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAv/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwA/8A8A/9k=');
-      final tempFile = File(
-          '${Directory.systemTemp.path}/thumbnail_lazy_${DateTime.now().microsecondsSinceEpoch}.jpg');
-      await tempFile.writeAsBytes(jpeg);
-
       int calls = 0;
-      debugThumbnailGenerator = (file) async {
-        calls++;
-        return tempFile.path;
-      };
+      debugThumbnailGenerator = (file) async => 'thumbnail-${file.getID()}.jpg';
 
       await tester.pumpWidget(_list(count));
       await tester.pumpAndSettle();
@@ -62,21 +51,14 @@ void main() {
       await tester.drag(find.byType(ListView), const Offset(0, -2000));
       await tester.pumpAndSettle();
       expect(calls, greaterThan(initialCalls));
-
-      await tempFile.delete();
     });
   }
 
   testWidgets('shows loading hint, failed state and retry',
       (WidgetTester tester) async {
-    final jpeg = base64Decode(
-        '/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAv/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwA/8A8A/9k=');
-    final tempFile = File(
-        '${Directory.systemTemp.path}/thumbnail_retry_${DateTime.now().microsecondsSinceEpoch}.jpg');
-    await tempFile.writeAsBytes(jpeg);
-
     bool success = false;
-    debugThumbnailGenerator = (file) async => success ? tempFile.path : null;
+    debugThumbnailGenerator =
+        (file) async => success ? 'thumbnail-ok.jpg' : null;
 
     await tester.pumpWidget(MaterialApp(
       localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -101,12 +83,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byIcon(Icons.error_outline_rounded), findsOneWidget);
 
-    // Manual retry succeeds, the thumbnail is displayed.
+    // Manual retry succeeds, the thumbnail image is displayed.
     success = true;
     await tester.tap(find.byIcon(Icons.error_outline_rounded));
     await tester.pumpAndSettle();
     expect(find.byType(Image), findsOneWidget);
-
-    await tempFile.delete();
   });
 }
