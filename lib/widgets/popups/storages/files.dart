@@ -52,6 +52,12 @@ class Files extends HookWidget {
             favorite.storageId == storage.id && favorite.path == currentPath),
         [favorites, currentPath]);
 
+    final currentPlayingId = usePlayQueueStore().select(context, (state) {
+      final index = state.playQueue
+          .indexWhere((element) => element.index == state.currentIndex);
+      return index >= 0 ? state.playQueue[index].file.getID() : null;
+    });
+
     useEffect(() {
       if (currentPath.isEmpty) {
         useStorageStore().updateCurrentPath(storage.basePath);
@@ -157,6 +163,12 @@ class Files extends HookWidget {
                                 scrollOffsetListener: scrollOffsetListener,
                                 itemCount: files.length,
                                 itemBuilder: (context, index) => ListTile(
+                                  autofocus: files[index].getID() ==
+                                      currentPlayingId,
+                                  tileColor: files[index].getID() ==
+                                          currentPlayingId
+                                      ? Theme.of(context).hoverColor
+                                      : null,
                                   contentPadding:
                                       const EdgeInsets.fromLTRB(16, 0, 8, 0),
                                   visualDensity: const VisualDensity(
@@ -184,6 +196,15 @@ class Files extends HookWidget {
                                     files[index].name,
                                     maxLines: 3,
                                     overflow: TextOverflow.ellipsis,
+                                    style: files[index].getID() ==
+                                            currentPlayingId
+                                        ? TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .primary,
+                                          )
+                                        : null,
                                   ),
                                   subtitle: Row(
                                     mainAxisSize: MainAxisSize.min,

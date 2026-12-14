@@ -35,6 +35,7 @@ class VideoThumbnail extends HookWidget {
             ? Image.file(
                 File(path.value!),
                 fit: BoxFit.cover,
+                cacheWidth: (size * 2).round(),
                 gaplessPlayback: true,
                 errorBuilder: (context, error, stackTrace) =>
                     const Icon(Icons.movie_rounded),
