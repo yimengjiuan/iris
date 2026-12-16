@@ -62,7 +62,7 @@ void main() {
 
       final result = await validThumbnailCacheFile(file);
 
-      expect(result, cacheFile.path);
+      expect(result?.path, cacheFile.path);
       expect(await cacheFile.exists(), isTrue);
     });
 
