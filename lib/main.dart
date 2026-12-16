@@ -12,6 +12,7 @@ import 'package:iris/pages/home/home.dart';
 import 'package:iris/store/use_app_store.dart';
 import 'package:iris/store/use_play_queue_store.dart';
 import 'package:iris/theme.dart';
+import 'package:iris/utils/get_thumbnail.dart';
 import 'package:iris/utils/logger.dart';
 import 'package:iris/utils/platform.dart';
 import 'package:iris/utils/request_storage_permission.dart';
@@ -77,6 +78,14 @@ void main(List<String> arguments) async {
 
   MediaStream mediaStream = MediaStream();
   mediaStream.startServer();
+
+  // Clear the thumbnail cache when the app exits to avoid it piling up.
+  AppLifecycleListener(
+    onExitRequested: () async {
+      await clearThumbnailCache();
+      return AppExitResponse.exit;
+    },
+  );
 
   runApp(
     StoreScope(
