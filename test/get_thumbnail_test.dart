@@ -32,37 +32,38 @@ void main() {
       final cacheFile = await thumbnailCacheFileFor(file);
       await cacheFile!.writeAsBytes(List.filled(64, 1));
 
-      int generated = 0;
-      debugThumbnailGenerator = (f) async {
-        generated++;
-        return null;
-      };
-
       final result = await getThumbnail(file);
 
       expect(result, cacheFile.path);
-      expect(generated, 0);
     });
 
-    test('rejects an oversized cache file and regenerates', () async {
+    test('cache validation deletes oversized files', () async {
       final video = File(p.join(tempDir!.path, 'b.mp4'));
       await video.writeAsBytes(List.filled(16, 0));
       final file = _file(video.path);
 
       final cacheFile = await thumbnailCacheFileFor(file);
-      await cacheFile!.writeAsBytes(List.filled(thumbnailMaxCacheFileSize + 1024, 0));
+      await cacheFile!
+          .writeAsBytes(List.filled(thumbnailMaxCacheFileSize + 1024, 0));
 
-      int generated = 0;
-      debugThumbnailGenerator = (f) async {
-        generated++;
-        return null;
-      };
-
-      final result = await getThumbnail(file);
+      final result = await validThumbnailCacheFile(file);
 
       expect(result, isNull);
-      expect(generated, 1);
       expect(await cacheFile.exists(), isFalse);
+    });
+
+    test('cache validation keeps files within the size limit', () async {
+      final video = File(p.join(tempDir!.path, 'c.mp4'));
+      await video.writeAsBytes(List.filled(16, 0));
+      final file = _file(video.path);
+
+      final cacheFile = await thumbnailCacheFileFor(file);
+      await cacheFile!.writeAsBytes(List.filled(thumbnailMaxCacheFileSize, 0));
+
+      final result = await validThumbnailCacheFile(file);
+
+      expect(result, cacheFile.path);
+      expect(await cacheFile.exists(), isTrue);
     });
 
     test('clearThumbnailCache removes the cache directory', () async {

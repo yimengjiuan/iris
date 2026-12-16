@@ -89,6 +89,9 @@ Future<File?> _thumbnailCacheFile(FileItem file) async {
 @visibleForTesting
 Future<File?> thumbnailCacheFileFor(FileItem file) => _thumbnailCacheFile(file);
 
+@visibleForTesting
+Future<File?> validThumbnailCacheFile(FileItem file) => _validCacheFile(file);
+
 // Returns the cached thumbnail file if it exists and is valid, oversized
 // files are deleted so they get regenerated.
 Future<File?> _validCacheFile(FileItem file) async {
@@ -103,6 +106,8 @@ Future<File?> _validCacheFile(FileItem file) async {
 }
 
 Future<String?> getThumbnail(FileItem file) async {
+  final override = debugThumbnailGenerator;
+  if (override != null) return override(file);
   if (file.type != ContentType.video || file.uri.contains('://')) {
     return null;
   }
@@ -155,8 +160,6 @@ Future<String?> _generateFor(FileItem file) async {
     if (cacheFile == null) return null;
     final validCache = await _validCacheFile(file);
     if (validCache != null) return validCache.path;
-    final override = debugThumbnailGenerator;
-    if (override != null) return await override(file);
     if (!await _generate(file.uri, cacheFile.path)) {
       // The shared player may be in a degraded state after many open/stop
       // cycles, recreate it so subsequent attempts start fresh.
