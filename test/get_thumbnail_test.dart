@@ -92,10 +92,7 @@ void main() {
       await cacheFile!.writeAsBytes(List.filled(8, 0));
 
       expect(await getThumbnail(file), cacheFile.path);
-      expect(
-        await thumbnailCacheFileFor(file),
-        cacheFile,
-      );
+      expect((await thumbnailCacheFileFor(file))!.path, cacheFile.path);
     });
 
     test('concurrent duplicate requests are merged', () async {
