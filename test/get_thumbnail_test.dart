@@ -68,6 +68,51 @@ void main() {
 
       expect(result, isNull);
     });
+
+    test('zero-size cache files are served', () async {
+      final file = _file(p.join(tempDir!.path, 'empty.mp4'));
+
+      final cacheFile = await thumbnailCacheFileFor(file);
+      await cacheFile!.writeAsBytes(List.filled(0, 0));
+
+      final result = await getThumbnail(file);
+
+      expect(result, cacheFile.path);
+    });
+
+    test('extreme file sizes produce consistent cache names', () async {
+      const extremeSize = 9223372036854775807;
+      final file = FileItem(
+        name: 'huge.mp4',
+        uri: p.join(tempDir!.path, 'huge.mp4'),
+        size: extremeSize,
+      );
+
+      final cacheFile = await thumbnailCacheFileFor(file);
+      await cacheFile!.writeAsBytes(List.filled(8, 0));
+
+      expect(await getThumbnail(file), cacheFile.path);
+      expect(
+        await thumbnailCacheFileFor(file),
+        cacheFile,
+      );
+    });
+
+    test('concurrent duplicate requests are merged', () async {
+      final file = _file(p.join(tempDir!.path, 'missing.mp4'));
+
+      final results = await Future.wait(
+        List.generate(10, (_) => getThumbnail(file)),
+      );
+
+      expect(results.every((r) => r == null), isTrue);
+      expect(
+        await Directory(tempDir!.path).list().toList().then(
+              (entities) => entities.isEmpty,
+            ),
+        isTrue,
+      );
+    });
   });
 
   group('thumbnail cache trimming', () {

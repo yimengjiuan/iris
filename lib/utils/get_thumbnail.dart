@@ -223,7 +223,12 @@ Future<Player> _sharedPlayer() async {
   // Attach a [VideoController] so mpv renders frames to an offscreen texture
   // and keeps the current frame available for screenshots. Without it, mpv
   // uses `vo=null` which discards frames and screenshots always fail.
-  VideoController(player);
+  // Hardware decoding must stay off: `lavfi` requires software frames, mpv
+  // crashes when the filter chain receives D3D11 frames from `hwdec=auto`.
+  VideoController(
+    player,
+    configuration: const VideoControllerConfiguration(hwdec: 'no'),
+  );
   final platform = player.platform;
   if (platform is NativePlayer) {
     try {
