@@ -511,11 +511,21 @@ Future<bool> _generate(
                 : duration ~/ 2
             : null);
     if (seekTarget != null && seekTarget > Duration.zero) {
-      // Wait for the position to change instead of waiting for the exact
-      // target: with `hr-seek=no` mpv stops at the nearest keyframe before
-      // the requested position and the position never reaches it.
+      // The explicit `absolute+keyframes` flag is used because `Player.seek`
+      // sends a plain `absolute` seek, which mpv treats as an exact seek
+      // that decodes every frame up to the target. The position is only
+      // waited on until it changes: a keyframe seek stops at the keyframe
+      // before the requested position and never reaches the target itself.
       final priorPosition = player.state.position;
-      await player.seek(seekTarget);
+      if (platform is NativePlayer) {
+        await platform.command([
+          'seek',
+          (seekTarget.inMilliseconds / 1000).toStringAsFixed(4),
+          'absolute+keyframes',
+        ]);
+      } else {
+        await player.seek(seekTarget);
+      }
       final seekDeadline = DateTime.now().add(_waitFrameTimeout);
       while (player.state.position == priorPosition &&
           DateTime.now().isBefore(seekDeadline)) {
