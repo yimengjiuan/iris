@@ -1,0 +1,126 @@
+name: ci
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - dev
+    paths-ignore:
+      - README.md
+      - README_CN.md
+      - LICENSE
+  pull_request:
+    paths-ignore:
+      - README.md
+      - README_CN.md
+      - LICENSE
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Generate code
+        run: flutter pub get && dart run build_runner build --delete-conflicting-outputs
+      - name: Build Flutter application for Windows
+        run: flutter build windows
+      - name: Run functional regression test suite
+        run: flutter test
+      - name: Run thumbnail loading performance benchmark suite
+        run: flutter test test/thumbnail_benchmark_test.dart
+      - name: Run thumbnail edge case stability test suite
+        run: flutter test test/thumbnail_stress_test.dart
+      - name: Create ZIP archive
+        run: |
+          # Create a directory to hold the files
+          mkdir IRIS
+          # Copy the build output to the IRIS directory
+          Copy-Item -Path "build\windows\x64\runner\Release\*" -Destination "IRIS" -Recurse -Force
+          # Create a ZIP file
+          Compress-Archive -Path "IRIS" -DestinationPath "IRIS-windows.zip"
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IRIS-windows.zip
+          path: IRIS-windows.zip
+      - name: Remove updater
+        run: Remove-Item -Path build\windows\x64\runner\Release\iris-updater.bat -Force
+      - name: Create installer
+        run: iscc inno.iss
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: IRIS-windows-installer.exe
+          path: build\windows\x64\runner\Release\IRIS-windows-installer.exe
+      - name: Clean up
+        run: Remove-Item -Path build\windows\x64\runner\Release\ -Recurse -Force
+      - name: Build store msix
+        run: dart run msix:build --store true
+      - name: Remove updater
+        run: Remove-Item -Path build\windows\x64\runner\Release\iris-updater.bat -Force
+      - name: Pack store msix
+        run: dart run msix:pack --store true --output-name IRIS-windows-store
+      - name: Upload msix
+        uses: actions/upload-artifact@v4
+        with:
+          name: IRIS-windows-store.msix
+          path: build\windows\x64\runner\Release\IRIS-windows-store.msix
+
+  release:
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    needs:
+      - build-windows
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Get version
+        id: yq
+        uses: mikefarah/yq@master
+        with:
+          cmd: yq '.version' 'pubspec.yaml'
+      - name: Print version
+        run: echo ${{ steps.yq.outputs.result }}
+      - name: Prepare tag name
+        id: tag_name
+        run: |
+          VERSION="${{ steps.yq.outputs.result }}"
+          TAG_NAME="v${VERSION%%+*}"
+          echo "TAG_NAME=$TAG_NAME" >> "$GITHUB_OUTPUT"
+      - name: Check tag
+        uses: mukunku/tag-exists-action@v1.6.0
+        id: check-tag
+        with:
+          tag: ${{ steps.tag_name.outputs.TAG_NAME }}
+      - name: Eextract log
+        if: steps.check-tag.outputs.exists == 'false'
+        run: python extract_log.py ${{ steps.tag_name.outputs.TAG_NAME }}
+      - name: Download artifact
+        if: steps.check-tag.outputs.exists == 'false'
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Release
+        if: steps.check-tag.outputs.exists == 'false'
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ steps.tag_name.outputs.TAG_NAME }}
+          body_path: CHANGELOG_${{ steps.tag_name.outputs.TAG_NAME }}.md
+          draft: false
+          prerelease: false
+          files: |
+            artifacts/IRIS-windows.zip
+            artifacts/IRIS-windows-installer.exe
+            artifacts/IRIS-windows-store.msix
