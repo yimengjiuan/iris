@@ -12,7 +12,9 @@ import 'package:path_provider/path_provider.dart';
 // the screenshot fast, they are displayed at ~48px (2x for high dpi).
 const int thumbnailMaxWidth = 320;
 // Cached thumbnails larger than this are treated as invalid and regenerated.
-const int thumbnailMaxCacheFileSize = 512 * 1024;
+// The limit also leaves room for unscaled frames of sources where the scale
+// filter is unavailable.
+const int thumbnailMaxCacheFileSize = 1024 * 1024;
 // The thumbnail cache is trimmed down to this size when the app exits.
 const int thumbnailCacheMaxBytes = 64 * 1024 * 1024;
 
@@ -29,8 +31,14 @@ const int previewPreloadDistance = 3;
 
 // Generation must stay within this budget so items scrolled into view show
 // their thumbnail within a few seconds.
-const Duration _waitMetadataTimeout = Duration(seconds: 3);
-const Duration _waitFrameTimeout = Duration(seconds: 2);
+const Duration _waitMetadataTimeout = Duration(milliseconds: 800);
+const Duration _waitFrameTimeout = Duration(milliseconds: 600);
+const Duration _waitScreenshotTimeout = Duration(milliseconds: 600);
+
+// Two slots own one hidden player each, so two thumbnails are generated in
+// parallel and the visible list fills in about half the time of a serial
+// player.
+const int _generationSlotCount = 2;
 
 // Pending thumbnail generation tasks, served in LIFO order so the most
 // recently requested (usually the most visible) items are generated first.
@@ -44,16 +52,27 @@ class _PendingTask {
   final Duration? target;
 }
 
+// A decoding slot with its own hidden player and video output, the output
+// stays attached so mpv renders frames and keeps the current frame available
+// for screenshots.
+class _GenerationSlot {
+  _GenerationSlot(this.index);
+
+  final int index;
+  Player? player;
+  VideoController? controller;
+  bool busy = false;
+}
+
 final List<_PendingTask> _pending = <_PendingTask>[];
 final Map<String, Completer<String?>> _pendingTasks =
     <String, Completer<String?>>{};
 // LRU cache of resolved preview paths, the oldest entries sit at the start.
 final Map<String, String> _previewMemoryCache = <String, String>{};
-bool _draining = false;
-
-// Shared hidden player with an offscreen video output, kept alive to avoid
-// recreating a mpv instance (and its render context) for every thumbnail.
-Player? _player;
+final List<_GenerationSlot> _slots = List<_GenerationSlot>.generate(
+  _generationSlotCount,
+  (index) => _GenerationSlot(index),
+);
 
 // Test-only overrides to bypass the player and the default cache directory.
 @visibleForTesting
@@ -234,7 +253,7 @@ void _dropStalePreviewTasks(FileItem file, {String? keepId}) {
 }
 
 // Returns a preview frame near [position] for the seek bar, generated with
-// the same shared player as the list thumbnails and served from the memory
+// the same hidden players as the list thumbnails and served from the memory
 // cache, the disk cache or the generation queue.
 Future<String?> getPreviewThumbnail(FileItem file, Duration position) async {
   final override = debugPreviewGenerator;
@@ -262,7 +281,7 @@ Future<String?> getPreviewThumbnail(FileItem file, Duration position) async {
     logger('Error reading preview cache: $e');
   }
   // A fast drag requests many buckets in a row, drop the queued preview
-  // tasks of the same file so the shared player never seeks back and forth
+  // tasks of the same file so the hidden players never seek back and forth
   // for positions the user already left.
   _dropStalePreviewTasks(file, keepId: id);
   final existing = _pendingTasks[id];
@@ -308,9 +327,15 @@ Future<void> preloadPreviewThumbnails(FileItem file, Duration position) async {
   _drain();
 }
 
-Future<void> _drain() async {
-  if (_draining) return;
-  _draining = true;
+void _drain() {
+  for (final slot in _slots) {
+    if (slot.busy || _pending.isEmpty) continue;
+    slot.busy = true;
+    _drainSlot(slot);
+  }
+}
+
+Future<void> _drainSlot(_GenerationSlot slot) async {
   try {
     while (_pending.isNotEmpty) {
       final task = _pending.removeLast();
@@ -322,28 +347,30 @@ Future<void> _drain() async {
       }
       String? result;
       try {
-        result = await _generateFor(task);
+        result = await _generateFor(slot, task);
       } catch (e) {
         logger('Error generating thumbnail: ${task.file.uri}: $e');
       }
-      task.completer.complete(result);
+      if (!task.completer.isCompleted) {
+        task.completer.complete(result);
+      }
     }
   } finally {
-    _draining = false;
+    slot.busy = false;
   }
 }
 
-Future<String?> _generateFor(_PendingTask task) async {
+Future<String?> _generateFor(_GenerationSlot slot, _PendingTask task) async {
   try {
     final cacheFile = task.target == null
         ? await _thumbnailCacheFile(task.file)
         : await _previewCacheFile(task.file, task.target!);
     final validCache = await _validCacheFileAt(cacheFile);
     if (validCache != null) return validCache.path;
-    if (!await _generate(task.file.uri, cacheFile!.path, task.target)) {
-      // The shared player may be in a degraded state after many open/stop
-      // cycles, recreate it so subsequent attempts start fresh.
-      await _resetPlayer();
+    if (!await _generate(slot, task.file.uri, cacheFile!.path, task.target)) {
+      // The slot player may be in a degraded state after a failed load,
+      // recreate it so subsequent attempts start fresh.
+      await _resetSlot(slot);
       return null;
     }
     if (task.target != null) {
@@ -373,59 +400,86 @@ Future<void> deleteThumbnail(String uri) async {
   }
 }
 
-Future<Player> _sharedPlayer() async {
-  if (_player != null) return _player!;
+Future<Player> _slotPlayer(_GenerationSlot slot) async {
+  if (slot.player != null) return slot.player!;
   final player = Player();
-  // Attach a [VideoController] so mpv renders frames to an offscreen texture
-  // and keeps the current frame available for screenshots. Without it, mpv
-  // uses `vo=null` which discards frames and screenshots always fail.
-  // Hardware decoding must stay off: `lavfi` requires software frames, mpv
-  // crashes when the filter chain receives D3D11 frames from `hwdec=auto`.
-  VideoController(
+  // Attach a [VideoController] so mpv renders frames to an offscreen video
+  // output and keeps the current frame available for screenshots. Without
+  // it, mpv uses `vo=null` which discards frames and screenshots always
+  // fail. Hardware decoding must stay off: the `vf` scale filter requires
+  // software frames, mpv crashes when the filter chain receives D3D11 frames
+  // from `hwdec=auto`.
+  final controller = VideoController(
     player,
     configuration: const VideoControllerConfiguration(hwdec: 'no'),
   );
   final platform = player.platform;
   if (platform is NativePlayer) {
-    try {
-      // Scale the decoded frames down to the thumbnail size, screenshots of
-      // small frames are dramatically faster than full 4K ones. The property
-      // is set after the player finished initializing, setting it earlier on
-      // an unready context crashes. `fast_bilinear` trades a little scaling
-      // quality for speed, invisible at thumbnail size.
-      await platform.setProperty(
-        'vf',
-        'lavfi=[scale=$thumbnailMaxWidth:-2:flags=fast_bilinear]',
-      );
-      // Software decoding tuned for thumbnails instead of playback: skipping
-      // the deblocking loop filter and the full decode quality tweaks speeds
-      // up generation measurably on large videos, the artifacts are
-      // invisible at thumbnail size.
-      await platform.setProperty('vd-lavc-fast', 'yes');
-      await platform.setProperty('vd-lavc-skiploopfilter', 'all');
-      // Thumbnail frames carry no audio, decoding the audio track only adds
-      // CPU and memory pressure on the shared player.
-      await platform.setProperty('audio', 'no');
-      // Seek to the nearest keyframe instead of the exact position: precise
-      // seeks decode every frame up to the target, which takes tens of
-      // seconds on large videos with software decoding. A keyframe anywhere
-      // near the position is good enough for a thumbnail.
-      await platform.setProperty('hr-seek', 'no');
-    } catch (e) {
-      logger('Error setting thumbnail player properties: $e');
-    }
+    // Decode only what a thumbnail needs: no audio track, no demuxer cache
+    // (one-shot reads must not write cache files to the system drive),
+    // nearest keyframe seeks and the fast software decoder path. The `set`
+    // command reaches both properties and options, `hr-seek` & friends are
+    // options and cannot be written through `setProperty`. Each setting is
+    // applied independently so an unsupported option in one libmpv build
+    // does not prevent the remaining ones from being applied.
+    await _setPlayerOption(platform, 'aid', 'no');
+    await _setPlayerOption(platform, 'cache', 'no');
+    await _setPlayerOption(platform, 'cache-on-disk', 'no');
+    await _setPlayerOption(platform, 'hr-seek', 'no');
+    await _setPlayerOption(platform, 'vd-lavc-fast', 'yes');
+    await _setPlayerOption(platform, 'vd-lavc-skiploopfilter', 'all');
+    await _setPlayerOption(platform, 'screenshot-jpeg-quality', '80');
+    // Scale the decoded frames down to the thumbnail size, screenshots of
+    // small frames are dramatically faster than full 4K ones.
+    await _applyScaleFilter(platform);
   }
-  _player = player;
+  slot.player = player;
+  slot.controller = controller;
   return player;
 }
 
-Future<void> _resetPlayer() async {
-  final player = _player;
-  _player = null;
+Future<void> _setPlayerOption(
+  NativePlayer platform,
+  String name,
+  String value,
+) async {
+  try {
+    await platform.command(['set', name, value]);
+  } catch (e) {
+    logger('Error setting thumbnail player option $name: $e');
+  }
+}
+
+// Scales decoded frames down to the thumbnail width before they reach the
+// video output, screenshots of small frames are dramatically faster than
+// full 4K ones. Multiple filter spellings are tried because the libmpv
+// builds differ in which libavfilter wrappers are available, the first
+// filter reported back by mpv wins.
+Future<void> _applyScaleFilter(NativePlayer platform) async {
+  for (final filter in [
+    'scale=$thumbnailMaxWidth:-2:flags=fast_bilinear',
+    'lavfi=[scale=$thumbnailMaxWidth:-2:flags=fast_bilinear]',
+    'scale=$thumbnailMaxWidth:-2',
+  ]) {
+    try {
+      await platform.command(['set', 'vf', filter]);
+      final applied = await platform.getProperty('vf');
+      if (applied.contains('scale')) return;
+    } catch (e) {
+      logger('Error setting thumbnail player filter: $e');
+    }
+  }
+}
+
+Future<void> _resetSlot(_GenerationSlot slot) async {
+  final player = slot.player;
+  slot.player = null;
+  slot.controller = null;
   await player?.dispose();
 }
 
 Future<bool> _generate(
+  _GenerationSlot slot,
   String path,
   String cachePath, [
   Duration? target,
@@ -433,10 +487,12 @@ Future<bool> _generate(
   Player? player;
   try {
     if (!await File(path).exists()) return false;
-    player = await _sharedPlayer();
+    player = await _slotPlayer(slot);
     final platform = player.platform;
     await player.open(Media(path), play: false);
-    // Wait for the media metadata to be loaded.
+    // Wait for the media metadata to be loaded. The budget stays short so a
+    // slow or broken file cannot hold the slot; a missing duration falls
+    // back to a screenshot of the first frame below.
     final metadataDeadline = DateTime.now().add(_waitMetadataTimeout);
     while (player.state.duration == Duration.zero &&
         DateTime.now().isBefore(metadataDeadline)) {
@@ -451,48 +507,60 @@ Future<bool> _generate(
                 ? Duration(milliseconds: duration.inMilliseconds ~/ 10)
                 : duration ~/ 2
             : null);
-    // Some containers report the duration late or not at all, fall back to
-    // a screenshot of the first frame instead of failing.
-    if (seekTarget != null) {
+    if (seekTarget != null && seekTarget > Duration.zero) {
+      // Wait for the position to change instead of waiting for the exact
+      // target: with `hr-seek=no` mpv stops at the nearest keyframe before
+      // the requested position and the position never reaches it.
+      final priorPosition = player.state.position;
       await player.seek(seekTarget);
-      // Wait for the seek to complete.
       final seekDeadline = DateTime.now().add(_waitFrameTimeout);
-      while (player.state.position < seekTarget &&
+      while (player.state.position == priorPosition &&
           DateTime.now().isBefore(seekDeadline)) {
-        await Future.delayed(const Duration(milliseconds: 50));
+        await Future.delayed(const Duration(milliseconds: 20));
       }
-    } else {
-      await Future.delayed(const Duration(milliseconds: 500));
     }
-    // Try to take a screenshot a few times, the video frame may not be
-    // ready right after the seek. Fall back to the mpv `screenshot-to-file`
-    // command when the in-memory screenshot fails.
+    // The screenshot is written by mpv itself: `screenshot-to-file` encodes
+    // the current frame natively and saves it straight to a file, which
+    // avoids the Dart-side screenshot path (slow JPEG encoding in an isolate
+    // and unstable while the frame is not actively rendered). The command
+    // writes asynchronously on the player thread, so the file is polled.
+    final dir = await _thumbnailDir();
+    // mpv expands property references in command arguments, so the frame is
+    // written to a neutral temporary name and moved into the cache after the
+    // write, file names containing `%` or `$` stay safe.
+    final screenshotPath = p.join(dir.path, 'gen-${slot.index}.jpg');
     for (int i = 0; i < 3; i++) {
       await Future.delayed(
-          i == 0 ? const Duration(milliseconds: 100) : const Duration(milliseconds: 300));
-      final bytes = await player.screenshot(format: 'image/jpeg');
-      if (bytes != null && bytes.isNotEmpty) {
-        await File(cachePath).writeAsBytes(bytes, flush: true);
-        return true;
-      }
+          i == 0
+              ? const Duration(milliseconds: 60)
+              : const Duration(milliseconds: 150));
+      final shotFile = File(screenshotPath);
+      if (await shotFile.exists()) await shotFile.delete();
       if (platform is NativePlayer) {
         try {
-          await platform.command(['screenshot-to-file', cachePath, 'video']);
+          // After a paused seek mpv may not have pushed a frame to the
+          // output yet, stepping one frame forces it to decode and show the
+          // frame at the new position.
+          if (i > 0) {
+            await platform.command(['frame-step']);
+          }
+          await platform.command(['screenshot-to-file', screenshotPath, 'video']);
         } catch (e) {
           logger('Error taking screenshot to file: $e');
         }
-        final file = File(cachePath);
-        if (await file.exists() && await file.length() > 0) {
-          return true;
-        }
+      }
+      if (await _waitForScreenshotFile(screenshotPath)) {
+        final cacheFile = File(cachePath);
+        if (await cacheFile.exists()) await cacheFile.delete();
+        await shotFile.rename(cacheFile.path);
+        return true;
       }
     }
+    final shotFile = File(screenshotPath);
+    if (await shotFile.exists()) await shotFile.delete();
     return false;
   } catch (e) {
     logger('Error generating thumbnail: $e');
-    // The shared player may be in a broken state, recreate it for the next
-    // thumbnail.
-    await _resetPlayer();
     return false;
   } finally {
     // Unload the media to release the decoder and cache resources.
@@ -500,4 +568,16 @@ Future<bool> _generate(
       await player?.stop();
     } catch (_) {}
   }
+}
+
+// Polls for the screenshot file written asynchronously by mpv, a zero byte
+// file counts as a failed write.
+Future<bool> _waitForScreenshotFile(String screenshotPath) async {
+  final file = File(screenshotPath);
+  final deadline = DateTime.now().add(_waitScreenshotTimeout);
+  while (DateTime.now().isBefore(deadline)) {
+    if (await file.exists() && await file.length() > 0) return true;
+    await Future.delayed(const Duration(milliseconds: 20));
+  }
+  return false;
 }
