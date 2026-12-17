@@ -233,11 +233,12 @@ Future<Player> _sharedPlayer() async {
   if (platform is NativePlayer) {
     try {
       // Scale the decoded frames down to the thumbnail size, screenshots of
-      // small frames are dramatically faster than full 4K ones.
+      // small frames are dramatically faster than full 4K ones. The property
+      // is set after the player finished initializing, setting it earlier on
+      // an unready context crashes.
       await platform.setProperty(
         'vf',
         'lavfi=[scale=$thumbnailMaxWidth:-2]',
-        waitForInitialization: false,
       );
     } catch (e) {
       logger('Error setting thumbnail video filter: $e');
