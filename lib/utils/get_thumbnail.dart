@@ -362,6 +362,9 @@ Future<void> _drainSlot(_GenerationSlot slot) async {
 
 Future<String?> _generateFor(_GenerationSlot slot, _PendingTask task) async {
   try {
+    // A missing source file must not tear down the slot player, it may be
+    // serving a valid item of the same list.
+    if (!await File(task.file.uri).exists()) return null;
     final cacheFile = task.target == null
         ? await _thumbnailCacheFile(task.file)
         : await _previewCacheFile(task.file, task.target!);
