@@ -80,10 +80,11 @@ void main(List<String> arguments) async {
   MediaStream mediaStream = MediaStream();
   mediaStream.startServer();
 
-  // Clear the thumbnail cache when the app exits to avoid it piling up.
+  // Trim the thumbnail cache when the app exits so it stays bounded while
+  // remaining available on the next start.
   AppLifecycleListener(
     onExitRequested: () async {
-      await clearThumbnailCache();
+      await trimThumbnailCache();
       return AppExitResponse.exit;
     },
   );

@@ -13,9 +13,13 @@ import 'package:path_provider/path_provider.dart';
 const int thumbnailMaxWidth = 320;
 // Cached thumbnails larger than this are treated as invalid and regenerated.
 const int thumbnailMaxCacheFileSize = 512 * 1024;
+// The thumbnail cache is trimmed down to this size when the app exits.
+const int thumbnailCacheMaxBytes = 64 * 1024 * 1024;
 
-const Duration _waitMetadataTimeout = Duration(seconds: 15);
-const Duration _waitFrameTimeout = Duration(seconds: 10);
+// Generation must stay within this budget so items scrolled into view show
+// their thumbnail within a few seconds.
+const Duration _waitMetadataTimeout = Duration(seconds: 3);
+const Duration _waitFrameTimeout = Duration(seconds: 2);
 
 // Pending thumbnail generation tasks, served in LIFO order so the most
 // recently requested (usually the most visible) items are generated first.
@@ -75,14 +79,41 @@ Future<void> clearThumbnailCache() async {
   }
 }
 
+// Deletes the oldest cached thumbnails until the cache fits into [maxBytes],
+// keeping the cache across sessions without it growing unbounded.
+@visibleForTesting
+Future<void> trimThumbnailCache([int? maxBytes]) async {
+  maxBytes ??= thumbnailCacheMaxBytes;
+  try {
+    final entities = <File>[];
+    await for (final entity in (await _thumbnailDir()).list()) {
+      if (entity is File) entities.add(entity);
+    }
+    int totalSize = 0;
+    for (final entity in entities) {
+      totalSize += await entity.length();
+    }
+    if (totalSize <= maxBytes) return;
+    entities.sort((a, b) =>
+        a.lastModifiedSync().compareTo(b.lastModifiedSync()));
+    for (final entity in entities) {
+      if (totalSize <= maxBytes) break;
+      totalSize -= await entity.length();
+      await entity.delete();
+    }
+  } catch (e) {
+    logger('Error trimming thumbnail cache: $e');
+  }
+}
+
+// The cache name is derived from the file uri and its size from [FileItem],
+// so a cache hit costs a single check on the local cache directory and works
+// at the same speed on external disks.
 Future<File?> _thumbnailCacheFile(FileItem file) async {
-  final video = File(file.uri);
-  if (!await video.exists()) return null;
-  final stat = await video.stat();
   return File(p.join(
     await _thumbnailDirPath(),
     '${_hash(file.uri)}-${p.basenameWithoutExtension(file.uri)}'
-    '-${stat.size}-${stat.modified.millisecondsSinceEpoch}.jpg',
+    '-${file.size}.jpg',
   ));
 }
 
@@ -157,10 +188,9 @@ Future<void> _drain() async {
 Future<String?> _generateFor(FileItem file) async {
   try {
     final cacheFile = await _thumbnailCacheFile(file);
-    if (cacheFile == null) return null;
     final validCache = await _validCacheFile(file);
     if (validCache != null) return validCache.path;
-    if (!await _generate(file.uri, cacheFile.path)) {
+    if (!await _generate(file.uri, cacheFile!.path)) {
       // The shared player may be in a degraded state after many open/stop
       // cycles, recreate it so subsequent attempts start fresh.
       await _resetPlayer();
@@ -221,6 +251,7 @@ Future<void> _resetPlayer() async {
 Future<bool> _generate(String path, String cachePath) async {
   Player? player;
   try {
+    if (!await File(path).exists()) return false;
     player = await _sharedPlayer();
     final platform = player.platform;
     await player.open(Media(path), play: false);

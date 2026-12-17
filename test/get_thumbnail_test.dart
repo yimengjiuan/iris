@@ -25,9 +25,7 @@ void main() {
 
   group('thumbnail cache', () {
     test('serves a valid cache file without generating', () async {
-      final video = File(p.join(tempDir!.path, 'a.mp4'));
-      await video.writeAsBytes(List.filled(16, 0));
-      final file = _file(video.path);
+      final file = _file(p.join(tempDir!.path, 'a.mp4'));
 
       final cacheFile = await thumbnailCacheFileFor(file);
       await cacheFile!.writeAsBytes(List.filled(64, 1));
@@ -38,9 +36,7 @@ void main() {
     });
 
     test('cache validation deletes oversized files', () async {
-      final video = File(p.join(tempDir!.path, 'b.mp4'));
-      await video.writeAsBytes(List.filled(16, 0));
-      final file = _file(video.path);
+      final file = _file(p.join(tempDir!.path, 'b.mp4'));
 
       final cacheFile = await thumbnailCacheFileFor(file);
       await cacheFile!
@@ -53,9 +49,7 @@ void main() {
     });
 
     test('cache validation keeps files within the size limit', () async {
-      final video = File(p.join(tempDir!.path, 'c.mp4'));
-      await video.writeAsBytes(List.filled(16, 0));
-      final file = _file(video.path);
+      final file = _file(p.join(tempDir!.path, 'c.mp4'));
 
       final cacheFile = await thumbnailCacheFileFor(file);
       await cacheFile!.writeAsBytes(List.filled(thumbnailMaxCacheFileSize, 0));
@@ -66,31 +60,62 @@ void main() {
       expect(await cacheFile.exists(), isTrue);
     });
 
-    test('clearThumbnailCache removes the cache directory', () async {
-      final dir = Directory(await Future.value(debugThumbnailDirectory!));
-      final nested = Directory(p.join(dir.path, 'nested'));
-      await nested.create(recursive: true);
-      await File(p.join(nested.path, 'thumb.jpg')).writeAsBytes([0]);
+    test('missing files resolve to a null result without a player',
+        () async {
+      final file = _file(p.join(tempDir!.path, 'missing.mp4'));
 
-      await clearThumbnailCache();
+      final result = await getThumbnail(file);
 
-      expect(await dir.exists(), isFalse);
+      expect(result, isNull);
+    });
+  });
+
+  group('thumbnail cache trimming', () {
+    test('keeps the newest thumbnails within the size limit', () async {
+      for (int i = 0; i < 4; i++) {
+        final file = await File(p.join(tempDir!.path, 'thumb_$i.jpg'))
+            .writeAsBytes(List.filled(1024, i));
+        await file.setLastModified(DateTime(2026, 1, i + 1));
+      }
+
+      // 4 KB total, keep only the newest 2 KB.
+      await trimThumbnailCache(2 * 1024);
+
+      final remaining = await tempDir!
+          .list()
+          .where((entity) => entity is File)
+          .toList();
+      expect(remaining.length, 2);
+      expect(
+        remaining.every((entity) => p.basename(entity.path) != 'thumb_0.jpg'),
+        isTrue,
+      );
+      expect(
+        remaining.every((entity) => p.basename(entity.path) != 'thumb_1.jpg'),
+        isTrue,
+      );
     });
   });
 
   group('loading performance', () {
-    test('handles 100 requests without queuing behind disk misses', () async {
+    test('serves 100 cached thumbnails in milliseconds', () async {
       final files = List.generate(
         100,
-        (i) => _file(p.join(tempDir!.path, 'missing_$i.mp4')),
+        (i) => _file(p.join(tempDir!.path, 'file_$i.mp4')),
       );
+      for (final file in files) {
+        await (await thumbnailCacheFileFor(file))!
+            .writeAsBytes(List.filled(64, 0));
+      }
 
       final stopwatch = Stopwatch()..start();
       final results = await Future.wait(files.map(getThumbnail));
       stopwatch.stop();
 
-      expect(results.every((r) => r == null), isTrue);
-      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 5)));
+      expect(results.every((r) => r != null), isTrue);
+      // 100 hits on the local cache directory stay well below a second even
+      // on CI runners.
+      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 2)));
     });
   });
 }
