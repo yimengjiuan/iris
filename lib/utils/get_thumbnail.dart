@@ -240,8 +240,13 @@ Future<Player> _sharedPlayer() async {
         'vf',
         'lavfi=[scale=$thumbnailMaxWidth:-2]',
       );
+      // Seek to the nearest keyframe instead of the exact position: precise
+      // seeks decode every frame up to the target, which takes tens of
+      // seconds on large videos with software decoding. A keyframe anywhere
+      // near the position is good enough for a thumbnail.
+      await platform.setProperty('hr-seek', 'no');
     } catch (e) {
-      logger('Error setting thumbnail video filter: $e');
+      logger('Error setting thumbnail player properties: $e');
     }
   }
   _player = player;
