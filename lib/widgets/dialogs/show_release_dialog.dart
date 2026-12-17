@@ -9,7 +9,6 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:iris/utils/get_latest_release.dart';
 import 'package:iris/utils/get_localizations.dart';
 import 'package:iris/utils/url.dart';
-import 'package:window_manager/window_manager.dart';
 
 bool isPortable() {
   String resolvedExecutablePath = Platform.resolvedExecutable;
@@ -58,7 +57,7 @@ class ReleaseDialog extends HookWidget {
           runInShell: true,
         );
         // 退出应用
-        await windowManager.close();
+        exit(0);
       }
     }
 

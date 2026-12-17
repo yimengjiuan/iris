@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:ui' show AppExitResponse;
 import 'package:app_links/app_links.dart';
 import 'package:flutter/services.dart';
 import 'package:fvp/fvp.dart' as fvp;
@@ -13,7 +12,6 @@ import 'package:iris/pages/home/home.dart';
 import 'package:iris/store/use_app_store.dart';
 import 'package:iris/store/use_play_queue_store.dart';
 import 'package:iris/theme.dart';
-import 'package:iris/utils/get_thumbnail.dart';
 import 'package:iris/utils/logger.dart';
 import 'package:iris/utils/platform.dart';
 import 'package:iris/utils/request_storage_permission.dart';
@@ -79,15 +77,6 @@ void main(List<String> arguments) async {
 
   MediaStream mediaStream = MediaStream();
   mediaStream.startServer();
-
-  // Trim the thumbnail cache when the app exits so it stays bounded while
-  // remaining available on the next start.
-  AppLifecycleListener(
-    onExitRequested: () async {
-      await trimThumbnailCache();
-      return AppExitResponse.exit;
-    },
-  );
 
   runApp(
     StoreScope(
