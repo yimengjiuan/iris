@@ -21,8 +21,7 @@ class _PendingTask {
 }
 
 final List<_PendingTask> _pending = <_PendingTask>[];
-final Map<String, Completer<String?>> _pendingTasks =
-    <String, Completer<String?>>{};
+final Set<String> _pendingIds = <String>{};
 bool _draining = false;
 
 // Shared hidden player with an offscreen video output, kept alive to avoid
@@ -77,16 +76,13 @@ Future<String?> getThumbnail(FileItem file) async {
   }
   // Deduplicate and enqueue with LIFO priority, so the most recently
   // requested (usually the most visible) items are generated first.
-  // Duplicate requests (e.g. retries) join the pending task instead of
-  // being dropped, so they receive the result when it completes.
   final id = file.getID();
-  final existing = _pendingTasks[id];
-  if (existing != null) return existing.future;
-  final completer = Completer<String?>();
-  _pendingTasks[id] = completer;
-  _pending.add(_PendingTask(file, completer));
+  if (_pendingIds.contains(id)) return null;
+  _pendingIds.add(id);
+  final task = _PendingTask(file, Completer<String?>());
+  _pending.add(task);
   _drain();
-  return completer.future;
+  return task.completer.future;
 }
 
 Future<void> _drain() async {
@@ -95,9 +91,7 @@ Future<void> _drain() async {
   try {
     while (_pending.isNotEmpty) {
       final task = _pending.removeLast();
-      if (identical(_pendingTasks[task.file.getID()], task.completer)) {
-        _pendingTasks.remove(task.file.getID());
-      }
+      _pendingIds.remove(task.file.getID());
       String? result;
       try {
         result = await _generateFor(task.file);
@@ -116,12 +110,7 @@ Future<String?> _generateFor(FileItem file) async {
     final cacheFile = await _thumbnailCacheFile(file);
     if (cacheFile == null) return null;
     if (await cacheFile.exists()) return cacheFile.path;
-    if (!await _generate(file.uri, cacheFile.path)) {
-      // The shared player may be in a degraded state after many open/stop
-      // cycles, recreate it so subsequent attempts start fresh.
-      await _resetPlayer();
-      return null;
-    }
+    if (!await _generate(file.uri, cacheFile.path)) return null;
     return cacheFile.path;
   } catch (e) {
     logger('Error generating thumbnail: $e');
@@ -173,22 +162,17 @@ Future<bool> _generate(String path, String cachePath) async {
       await Future.delayed(const Duration(milliseconds: 100));
     }
     final duration = player.state.duration;
-    // Some containers report the duration late or not at all, fall back to
-    // a screenshot of the first frame instead of failing.
-    if (duration > Duration.zero) {
-      // Seek to around 10% of the duration to avoid a black first frame.
-      final target = duration > const Duration(seconds: 20)
-          ? Duration(milliseconds: duration.inMilliseconds ~/ 10)
-          : duration ~/ 2;
-      await player.seek(target);
-      // Wait for the seek to complete.
-      final seekDeadline = DateTime.now().add(_waitFrameTimeout);
-      while (player.state.position < target &&
-          DateTime.now().isBefore(seekDeadline)) {
-        await Future.delayed(const Duration(milliseconds: 100));
-      }
-    } else {
-      await Future.delayed(const Duration(seconds: 1));
+    if (duration == Duration.zero) return false;
+    // Seek to around 10% of the duration to avoid a black first frame.
+    final target = duration > const Duration(seconds: 20)
+        ? Duration(milliseconds: duration.inMilliseconds ~/ 10)
+        : duration ~/ 2;
+    await player.seek(target);
+    // Wait for the seek to complete.
+    final seekDeadline = DateTime.now().add(_waitFrameTimeout);
+    while (player.state.position < target &&
+        DateTime.now().isBefore(seekDeadline)) {
+      await Future.delayed(const Duration(milliseconds: 100));
     }
     // Try to take a screenshot several times, the video frame may not be
     // ready right after the seek. Fall back to the mpv `screenshot-to-file`
