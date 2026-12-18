@@ -167,6 +167,7 @@ class ControlBarSlider extends HookWidget {
                                   pause();
                                   dragValue.value = value;
                                   if (previewEnabled) {
+                                    previewPath.value = null;
                                     requestPreview(value);
                                     // Preload the buckets around the drag
                                     // start at low priority so the first
@@ -181,8 +182,9 @@ class ControlBarSlider extends HookWidget {
                           onChangeEnd: disabled
                               ? null
                               : (value) async {
-                                  dragValue.value = null;
-                                  previewPath.value = null;
+                                  // The thumb keeps the released position
+                                  // until the seek is applied, then the
+                                  // preview popup is dismissed.
                                   await seek(
                                     Duration(milliseconds: value.toInt()),
                                   );
@@ -190,6 +192,9 @@ class ControlBarSlider extends HookWidget {
                                     play();
                                   }
                                   usePlayerUiStore().updateIsSeeking(false);
+                                  dragValue.value = null;
+                                  previewPath.value = null;
+                                  requestToken.value++;
                                 },
                         ),
                       ),
