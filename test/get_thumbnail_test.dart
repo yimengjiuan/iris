@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iris/models/file.dart';
 import 'package:iris/utils/get_thumbnail.dart';
@@ -260,6 +261,70 @@ void main() {
       final remaining =
           await tempDir!.list().where((entity) => entity is File).toList();
       expect(remaining, isEmpty);
+    });
+  });
+
+  group('thumbnail bmp encoding', () {
+    test('writes a bottom-up 24-bit bmp header', () {
+      final pixels = Uint8List.fromList([
+        0x11, 0x22, 0x33, 0xFF, // top-left: B, G, R, X
+        0x44, 0x55, 0x66, 0xFF, // top-right
+        0x77, 0x88, 0x99, 0xFF, // bottom-left
+        0xAA, 0xBB, 0xCC, 0xFF, // bottom-right
+      ]);
+
+      final bmp = thumbnailBmpForTest(pixels, width: 2, height: 2);
+      expect(bmp, isNotNull);
+
+      // 2x2 pixels: row size is 8 (6 bytes + 2 padding), data is 16 bytes.
+      expect(bmp!.length, 54 + 16);
+      expect(bmp[0], 0x42); // B
+      expect(bmp[1], 0x4D); // M
+      final header = ByteData.view(bmp.buffer);
+      expect(header.getUint32(2, Endian.little), 70);
+      expect(header.getUint32(10, Endian.little), 54);
+      expect(header.getInt32(18, Endian.little), 2);
+      expect(header.getInt32(22, Endian.little), 2);
+      expect(header.getUint16(26, Endian.little), 1);
+      expect(header.getUint16(28, Endian.little), 24);
+
+      // Rows are stored bottom-up, first row starts at the bottom-left.
+      expect(bmp.sublist(54, 60), [0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC]);
+      expect(bmp.sublist(60, 62), [0, 0]);
+      expect(bmp.sublist(62, 68), [0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
+    });
+
+    test('downscales wide frames to the thumbnail width', () {
+      final pixels = Uint8List(640 * 360 * 4);
+
+      final bmp = thumbnailBmpForTest(pixels, width: 640, height: 360);
+      expect(bmp, isNotNull);
+      final header = ByteData.view(bmp!.buffer);
+      expect(header.getInt32(18, Endian.little), thumbnailMaxWidth);
+      expect(header.getInt32(22, Endian.little), 180);
+      expect(bmp.length, 54 + ((thumbnailMaxWidth * 3 + 3) ~/ 4) * 4 * 180);
+    });
+
+    test('swaps dimensions for rotated videos', () {
+      final pixels = Uint8List(4 * 2 * 4);
+
+      final bmp = thumbnailBmpForTest(
+        pixels,
+        width: 4,
+        height: 2,
+        rotate: 90,
+      );
+      expect(bmp, isNotNull);
+      final header = ByteData.view(bmp!.buffer);
+      expect(header.getInt32(18, Endian.little), 2);
+      expect(header.getInt32(22, Endian.little), 4);
+    });
+
+    test('rejects missing or mismatched frame dimensions', () {
+      final pixels = Uint8List(16);
+
+      expect(thumbnailBmpForTest(pixels, width: 0, height: 0), isNull);
+      expect(thumbnailBmpForTest(pixels, width: 3, height: 3), isNull);
     });
   });
 

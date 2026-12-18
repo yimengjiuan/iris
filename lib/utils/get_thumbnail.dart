@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:iris/models/file.dart';
 import 'package:iris/utils/logger.dart';
@@ -33,7 +34,6 @@ const int previewPreloadDistance = 3;
 // their thumbnail within a few seconds.
 const Duration _waitMetadataTimeout = Duration(milliseconds: 800);
 const Duration _waitFrameTimeout = Duration(milliseconds: 600);
-const Duration _waitScreenshotTimeout = Duration(milliseconds: 600);
 
 // Two slots own one hidden player each, so two thumbnails are generated in
 // parallel and the visible list fills in about half the time of a serial
@@ -166,6 +166,20 @@ int get debugPendingTaskCount => _pendingTasks.length;
 
 @visibleForTesting
 Future<File?> validThumbnailCacheFile(FileItem file) => _validCacheFile(file);
+
+@visibleForTesting
+Uint8List? thumbnailBmpForTest(
+  Uint8List bgra, {
+  required int width,
+  required int height,
+  int rotate = 0,
+}) =>
+    _encodeBmp(
+      bgra,
+      VideoParams(w: width, h: height, rotate: rotate),
+      null,
+      null,
+    );
 
 // Returns the cached thumbnail file if it exists and is valid, oversized
 // files are deleted so they get regenerated.
@@ -409,9 +423,9 @@ Future<Player> _slotPlayer(_GenerationSlot slot) async {
   // Attach a [VideoController] so mpv renders frames to an offscreen video
   // output and keeps the current frame available for screenshots. Without
   // it, mpv uses `vo=null` which discards frames and screenshots always
-  // fail. Hardware decoding must stay off: the `vf` scale filter requires
-  // software frames, mpv crashes when the filter chain receives D3D11 frames
-  // from `hwdec=auto`.
+  // fail. Hardware decoding stays off so every frame is already a plain
+  // software frame: downloading hardware frames for every thumbnail would
+  // add overhead and backends without a hardware download path fail.
   final controller = VideoController(
     player,
     configuration: const VideoControllerConfiguration(hwdec: 'no'),
@@ -424,17 +438,15 @@ Future<Player> _slotPlayer(_GenerationSlot slot) async {
     // command reaches both properties and options, `hr-seek` & friends are
     // options and cannot be written through `setProperty`. Each setting is
     // applied independently so an unsupported option in one libmpv build
-    // does not prevent the remaining ones from being applied.
+    // does not prevent the remaining ones from being applied. No video
+    // filter (`vf`) is installed on purpose: when the filter graph fails to
+    // initialize, mpv disables the video track and every screenshot fails.
     await _setPlayerOption(platform, 'aid', 'no');
     await _setPlayerOption(platform, 'cache', 'no');
     await _setPlayerOption(platform, 'cache-on-disk', 'no');
     await _setPlayerOption(platform, 'hr-seek', 'no');
     await _setPlayerOption(platform, 'vd-lavc-fast', 'yes');
     await _setPlayerOption(platform, 'vd-lavc-skiploopfilter', 'all');
-    await _setPlayerOption(platform, 'screenshot-jpeg-quality', '80');
-    // Scale the decoded frames down to the thumbnail size, screenshots of
-    // small frames are dramatically faster than full 4K ones.
-    await _applyScaleFilter(platform);
   }
   slot.player = player;
   slot.controller = controller;
@@ -450,27 +462,6 @@ Future<void> _setPlayerOption(
     await platform.command(['set', name, value]);
   } catch (e) {
     logger('Error setting thumbnail player option $name: $e');
-  }
-}
-
-// Scales decoded frames down to the thumbnail width before they reach the
-// video output, screenshots of small frames are dramatically faster than
-// full 4K ones. Multiple filter spellings are tried because the libmpv
-// builds differ in which libavfilter wrappers are available, the first
-// filter reported back by mpv wins.
-Future<void> _applyScaleFilter(NativePlayer platform) async {
-  for (final filter in [
-    'scale=$thumbnailMaxWidth:-2:flags=fast_bilinear',
-    'lavfi=[scale=$thumbnailMaxWidth:-2:flags=fast_bilinear]',
-    'scale=$thumbnailMaxWidth:-2',
-  ]) {
-    try {
-      await platform.command(['set', 'vf', filter]);
-      final applied = await platform.getProperty('vf');
-      if (applied.contains('scale')) return;
-    } catch (e) {
-      logger('Error setting thumbnail player filter: $e');
-    }
   }
 }
 
@@ -532,45 +523,51 @@ Future<bool> _generate(
         await Future.delayed(const Duration(milliseconds: 20));
       }
     }
-    // The screenshot is written by mpv itself: `screenshot-to-file` encodes
-    // the current frame natively and saves it straight to a file, which
-    // avoids the Dart-side screenshot path (slow JPEG encoding in an isolate
-    // and unstable while the frame is not actively rendered). The command
-    // writes asynchronously on the player thread, so the file is polled.
+    // The frame is taken through media_kit's `screenshot-raw` path: the
+    // default libmpv builds do not ship image encoders, so mpv's
+    // `screenshot-to-file` always fails there. Asking for raw BGRA pixels
+    // and downscaling them here keeps the work tiny: encoding a full
+    // resolution image in Dart was the slow part that kept thumbnails from
+    // showing quickly.
     final dir = await _thumbnailDir();
-    // mpv expands property references in command arguments, so the frame is
-    // written to a neutral temporary name and moved into the cache after the
-    // write, file names containing `%` or `$` stay safe.
-    final screenshotPath = p.join(dir.path, 'gen-${slot.index}.jpg');
     for (int i = 0; i < 3; i++) {
       await Future.delayed(
           i == 0
               ? const Duration(milliseconds: 60)
               : const Duration(milliseconds: 150));
-      final shotFile = File(screenshotPath);
-      if (await shotFile.exists()) await shotFile.delete();
-      if (platform is NativePlayer) {
+      if (i > 0 && platform is NativePlayer) {
         try {
           // After a paused seek mpv may not have pushed a frame to the
           // output yet, stepping one frame forces it to decode and show the
           // frame at the new position.
-          if (i > 0) {
-            await platform.command(['frame-step']);
-          }
-          await platform.command(['screenshot-to-file', screenshotPath, 'video']);
+          await platform.command(['frame-step']);
+          await Future.delayed(const Duration(milliseconds: 80));
         } catch (e) {
-          logger('Error taking screenshot to file: $e');
+          logger('Error stepping thumbnail frame: $e');
         }
       }
-      if (await _waitForScreenshotFile(screenshotPath)) {
-        final cacheFile = File(cachePath);
-        if (await cacheFile.exists()) await cacheFile.delete();
-        await shotFile.rename(cacheFile.path);
+      Uint8List? pixels;
+      try {
+        pixels = await player.screenshot(format: null);
+      } catch (e) {
+        logger('Error taking thumbnail screenshot: $e');
+      }
+      if (pixels == null || pixels.isEmpty) continue;
+      final bmp = _encodeBmp(
+        pixels,
+        player.state.videoParams,
+        player.state.width,
+        player.state.height,
+      );
+      if (bmp == null) continue;
+      try {
+        await File(p.join(dir.path, p.basename(cachePath)))
+            .writeAsBytes(bmp, flush: true);
         return true;
+      } catch (e) {
+        logger('Error writing thumbnail: $e');
       }
     }
-    final shotFile = File(screenshotPath);
-    if (await shotFile.exists()) await shotFile.delete();
     return false;
   } catch (e) {
     logger('Error generating thumbnail: $e');
@@ -583,14 +580,69 @@ Future<bool> _generate(
   }
 }
 
-// Polls for the screenshot file written asynchronously by mpv, a zero byte
-// file counts as a failed write.
-Future<bool> _waitForScreenshotFile(String screenshotPath) async {
-  final file = File(screenshotPath);
-  final deadline = DateTime.now().add(_waitScreenshotTimeout);
-  while (DateTime.now().isBefore(deadline)) {
-    if (await file.exists() && await file.length() > 0) return true;
-    await Future.delayed(const Duration(milliseconds: 20));
+// Downscales the raw BGRA frame returned by `screenshot-raw` to the
+// thumbnail width and encodes it as a 24-bit BMP. BMP needs no external
+// encoder, keeps the alpha byte of the source buffer out of the picture
+// (the padding byte of the raw frame is undefined) and decodes natively in
+// Flutter's image pipeline.
+Uint8List? _encodeBmp(
+  Uint8List bgra,
+  VideoParams params,
+  int? stateWidth,
+  int? stateHeight,
+) {
+  int? srcWidth = params.w;
+  int? srcHeight = params.h;
+  final int rotate = params.rotate ?? 0;
+  if (rotate % 180 == 90 && srcWidth != null && srcHeight != null) {
+    final int temp = srcWidth;
+    srcWidth = srcHeight;
+    srcHeight = temp;
   }
-  return false;
+  srcWidth ??= stateWidth;
+  srcHeight ??= stateHeight;
+  if (srcWidth == null || srcHeight == null || srcWidth <= 0 || srcHeight <= 0) {
+    return null;
+  }
+  // The converted frame buffer is stride aligned, the stride is recovered
+  // from the buffer length (stride * height).
+  if (bgra.length % srcHeight != 0) return null;
+  final int stride = bgra.length ~/ srcHeight;
+  if (stride < srcWidth * 4) return null;
+  final int targetWidth =
+      srcWidth > thumbnailMaxWidth ? thumbnailMaxWidth : srcWidth;
+  final int targetHeight = (srcHeight * targetWidth / srcWidth).round();
+  if (targetHeight <= 0) return null;
+  final int rowSize = ((targetWidth * 3 + 3) ~/ 4) * 4;
+  final int pixelDataSize = rowSize * targetHeight;
+  final Uint8List bytes = Uint8List(54 + pixelDataSize);
+  final ByteData header = ByteData.view(bytes.buffer);
+  // BITMAPFILEHEADER.
+  bytes[0] = 0x42;
+  bytes[1] = 0x4D;
+  header.setUint32(2, 54 + pixelDataSize, Endian.little);
+  header.setUint32(10, 54, Endian.little);
+  // BITMAPINFOHEADER, bottom-up 24-bit BGR.
+  header.setUint32(14, 40, Endian.little);
+  header.setInt32(18, targetWidth, Endian.little);
+  header.setInt32(22, targetHeight, Endian.little);
+  header.setUint16(26, 1, Endian.little);
+  header.setUint16(28, 24, Endian.little);
+  header.setUint32(34, pixelDataSize, Endian.little);
+  // Nearest neighbour sampling is plenty for a thumbnail and avoids any
+  // scaling library.
+  int offset = 54;
+  for (int ty = targetHeight - 1; ty >= 0; ty--) {
+    final int sy = (ty * srcHeight) ~/ targetHeight;
+    final int rowStart = sy * stride;
+    for (int tx = 0; tx < targetWidth; tx++) {
+      final int sx = (tx * srcWidth) ~/ targetWidth;
+      final int i = rowStart + sx * 4;
+      bytes[offset++] = bgra[i];
+      bytes[offset++] = bgra[i + 1];
+      bytes[offset++] = bgra[i + 2];
+    }
+    offset += rowSize - targetWidth * 3;
+  }
+  return bytes;
 }
