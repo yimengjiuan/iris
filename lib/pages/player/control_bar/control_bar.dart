@@ -301,7 +301,7 @@ class ControlBar extends HookWidget {
           );
 
     final sliderWidget =
-        ControlBarSlider(showControl: showControl, color: color);
+        ControlBarSlider(showControl: showControl, color: color, file: file);
 
     final subtitleButton = IconButton(
       tooltip: '${t.subtitle_and_audio_track} ( S )',

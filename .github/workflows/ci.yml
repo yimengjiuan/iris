@@ -29,10 +29,14 @@ jobs:
           channel: stable
       - name: Generate code
         run: flutter pub get && dart run build_runner build --delete-conflicting-outputs
-      - name: Run tests
-        run: flutter test
       - name: Build Flutter application for Windows
         run: flutter build windows
+      - name: Run functional regression test suite
+        run: flutter test
+      - name: Run thumbnail loading performance benchmark suite
+        run: flutter test test/thumbnail_benchmark_test.dart
+      - name: Run thumbnail edge case stability test suite
+        run: flutter test test/thumbnail_stress_test.dart
       - name: Create ZIP archive
         run: |
           # Create a directory to hold the files
