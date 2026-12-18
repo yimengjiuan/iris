@@ -77,6 +77,12 @@ class ControlBarSlider extends HookWidget {
         progress.position.inMilliseconds.toDouble().clamp(0.0, max);
     final double bufferValue =
         progress.buffer.inMilliseconds.toDouble().clamp(0.0, max);
+    // While dragging the thumb follows the pointer and the player is not
+    // seeked until the drag ends, the label shows the dragged position.
+    final double sliderValue = dragValue.value ?? positionValue;
+    final Duration displayPosition = dragValue.value != null
+        ? Duration(milliseconds: dragValue.value!.toInt())
+        : progress.position;
 
     return ExcludeFocus(
       child: Container(
@@ -86,7 +92,7 @@ class ControlBarSlider extends HookWidget {
             Visibility(
               visible: !disabled,
               child: Text(
-                formatDurationToMinutes(progress.position),
+                formatDurationToMinutes(displayPosition),
                 style: TextStyle(color: color, height: 2),
               ),
             ),
@@ -137,7 +143,7 @@ class ControlBarSlider extends HookWidget {
                           trackShape: const _CustomTrackShape(),
                         ),
                         child: Slider(
-                          value: positionValue,
+                          value: sliderValue,
                           secondaryTrackValue: bufferValue,
                           min: 0,
                           max: max > 0 ? max : 1.0,
@@ -145,9 +151,12 @@ class ControlBarSlider extends HookWidget {
                               ? null
                               : (value) {
                                   showControl?.call();
-                                  seek(Duration(milliseconds: value.toInt()));
+                                  // Do not seek the player while dragging:
+                                  // the preview popup shows the frame of the
+                                  // dragged position and the player jumps to
+                                  // it once the thumb is released.
+                                  dragValue.value = value;
                                   if (previewEnabled) {
-                                    dragValue.value = value;
                                     requestPreview(value);
                                   }
                                 },
@@ -156,8 +165,8 @@ class ControlBarSlider extends HookWidget {
                               : (value) {
                                   usePlayerUiStore().updateIsSeeking(true);
                                   pause();
+                                  dragValue.value = value;
                                   if (previewEnabled) {
-                                    dragValue.value = value;
                                     requestPreview(value);
                                     // Preload the buckets around the drag
                                     // start at low priority so the first
@@ -172,14 +181,15 @@ class ControlBarSlider extends HookWidget {
                           onChangeEnd: disabled
                               ? null
                               : (value) async {
+                                  dragValue.value = null;
+                                  previewPath.value = null;
+                                  await seek(
+                                    Duration(milliseconds: value.toInt()),
+                                  );
                                   if (autoPlay) {
                                     play();
                                   }
                                   usePlayerUiStore().updateIsSeeking(false);
-                                  if (previewEnabled) {
-                                    dragValue.value = null;
-                                    previewPath.value = null;
-                                  }
                                 },
                         ),
                       ),
